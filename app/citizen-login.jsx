@@ -13,6 +13,7 @@ import {
   Modal,
   Animated,
   Easing,
+  ActivityIndicator,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons, FontAwesome, MaterialIcons } from '@expo/vector-icons';
@@ -20,9 +21,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Checkbox from 'expo-checkbox';
 import * as Animatable from 'react-native-animatable';
 import { useRouter } from 'expo-router';
+import { useAuth } from '../contexts/AuthContext';
 
 const AuthScreen = () => {
   const router = useRouter();
+  const { login, register } = useAuth();
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLogin, setIsLogin] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -55,25 +59,8 @@ const AuthScreen = () => {
     animateShimmer();
   }, []);
 
-  // Helpers: AsyncStorage
-  const USERS_KEY = 'users';
+  // Helpers: AsyncStorage (remember email only)
   const REMEMBER_EMAIL_KEY = 'rememberedEmail';
-  const CURRENT_USER_KEY = 'currentUser';
-
-  const getUsers = async () => {
-    try {
-      const raw = await AsyncStorage.getItem(USERS_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch (e) {
-      return [];
-    }
-  };
-
-  const saveUsers = async (list) => {
-    try {
-      await AsyncStorage.setItem(USERS_KEY, JSON.stringify(list));
-    } catch {}
-  };
 
   const loadRememberedEmail = async () => {
     try {
@@ -178,25 +165,27 @@ const AuthScreen = () => {
       return;
     }
 
-    const users = await getUsers();
-    const user = users.find(u => (u.email || '').toLowerCase() === emailNorm && (u.password || '') === passwordNorm);
+    setIsSubmitting(true);
+    try {
+      const result = await login(emailNorm, passwordNorm);
 
-    if (!user) {
-      showNotification('Invalid email or password. Please try again.', 'error');
-      return;
+      if (result.success) {
+        // Remember email preference
+        await rememberEmail(rememberMe ? emailNorm : '');
+        // Show attractive success UI and navigate shortly after
+        setLoginSuccessVisible(true);
+        setTimeout(() => {
+          try { router.replace('/userdashboard'); } catch {}
+          setLoginSuccessVisible(false);
+        }, 1000);
+      } else {
+        showNotification(result.message || 'Invalid email or password. Please try again.', 'error');
+      }
+    } catch (e) {
+      showNotification('Login failed. Please check your network connection.', 'error');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    // Remember email preference
-    await rememberEmail(rememberMe ? emailNorm : '');
-    // Save current user
-    try { await AsyncStorage.setItem(CURRENT_USER_KEY, JSON.stringify(user)); } catch {}
-
-    // Show attractive success UI and navigate shortly after
-    setLoginSuccessVisible(true);
-    setTimeout(() => {
-      try { router.replace('/userdashboard'); } catch {}
-      setLoginSuccessVisible(false);
-    }, 1000);
   };
 
   const handleSignup = async () => {
@@ -225,41 +214,29 @@ const AuthScreen = () => {
       return;
     }
 
-    // Compose user data and persist locally
-    const userData = {
-      id: 'user_' + Date.now(),
-      name: nameNorm,
-      email: emailNorm,
-      password: passwordNorm,
-      role: 'citizen',
-      phone,
-      gender,
-      registeredAt: new Date().toISOString()
-    };
-    // Load, prevent duplicates, then save
-    const list = await getUsers();
-    const exists = list.some(u => (u.email || '').toLowerCase() === emailNorm);
-    if (exists) {
-      showNotification('An account with this email already exists.', 'error');
-      return;
+    setIsSubmitting(true);
+    try {
+      const result = await register({
+        name: nameNorm,
+        email: emailNorm,
+        password: passwordNorm,
+        phone: phone || undefined,
+        gender,
+      });
+
+      if (result.success) {
+        showNotification('Registration successful! You are now logged in.', 'success');
+        setTimeout(() => {
+          try { router.replace('/userdashboard'); } catch {}
+        }, 800);
+      } else {
+        showNotification(result.message || 'Registration failed. Please try again.', 'error');
+      }
+    } catch (e) {
+      showNotification('Registration failed. Please check your network connection.', 'error');
+    } finally {
+      setIsSubmitting(false);
     }
-    list.push(userData);
-    await saveUsers(list);
-
-    showNotification('Registration successful! Switching to login...', 'success');
-
-    // Switch to login form after a delay
-    setTimeout(() => {
-      setIsLogin(true);
-      setEmail(emailNorm);
-      setPassword('');
-      setName('');
-      setPhone('');
-      setOtp('');
-      setConfirmPassword('');
-      setGender('male');
-      showNotification('Please login with your credentials', 'success');
-    }, 1000);
   };
 
   const showNotification = (message, type) => {
@@ -595,17 +572,23 @@ const AuthScreen = () => {
                     duration={600}
                     delay={isLogin ? 600 : 800}
                   >
-                    <TouchableOpacity style={styles.submitButton} onPress={handleSubmit}>
+                    <TouchableOpacity style={styles.submitButton} onPress={handleSubmit} disabled={isSubmitting}>
                       <LinearGradient
-                        colors={['#138E0B', '#0B4DE0']}
+                        colors={isSubmitting ? ['#9CA3AF', '#9CA3AF'] : ['#138E0B', '#0B4DE0']}
                         style={styles.gradientButton}
                         start={{ x: 0, y: 0 }}
                         end={{ x: 1, y: 0 }}
                       >
-                        <Ionicons name={isLogin ? 'log-in' : 'person-add'} size={20} color="#fff" />
-                        <Text style={styles.submitButtonText}>
-                          {isLogin ? 'Login' : 'Sign Up'}
-                        </Text>
+                        {isSubmitting ? (
+                          <ActivityIndicator color="#fff" size="small" />
+                        ) : (
+                          <>
+                            <Ionicons name={isLogin ? 'log-in' : 'person-add'} size={20} color="#fff" />
+                            <Text style={styles.submitButtonText}>
+                              {isLogin ? 'Login' : 'Sign Up'}
+                            </Text>
+                          </>
+                        )}
                       </LinearGradient>
                     </TouchableOpacity>
                   </Animatable.View>

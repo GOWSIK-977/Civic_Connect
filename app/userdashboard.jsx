@@ -23,6 +23,9 @@ import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Ionicons, FontAwesome, MaterialIcons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
+import { useAuth } from '../contexts/AuthContext';
+import { getReports, createReport, getNotifications } from '../services/api';
+import axios from 'axios';
 
 const { width, height } = Dimensions.get('window');
 
@@ -56,6 +59,7 @@ const THEME = {
 
 export default function CivicConnectApp({ onLogout, currentUser }) {
   const router = useRouter();
+  const { user: authUser, logout, API_URL } = useAuth();
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [darkMode, setDarkMode] = useState(false);
   const [userName, setUserName] = useState('John Smith');
@@ -500,6 +504,16 @@ export default function CivicConnectApp({ onLogout, currentUser }) {
   }, [reports]);
 
   const loadUserData = async () => {
+    // Prefer the authenticated user from context (real backend)
+    if (authUser) {
+      setUserName((authUser.name || '').trim() || 'Citizen');
+      setUserRole(authUser.role || 'Citizen');
+      setUserEmail((authUser.email || '').trim());
+      setUserPhone((authUser.phone || '').toString());
+      if (authUser.avatar) setEditAvatar(authUser.avatar);
+      return;
+    }
+    // Fallback: read from AsyncStorage (offline/guest)
     try {
       if (AsyncStorage) {
         const raw = await AsyncStorage.getItem('currentUser');
@@ -552,21 +566,29 @@ export default function CivicConnectApp({ onLogout, currentUser }) {
     try {
       const updated = {
         name: (editName || '').trim() || userName,
-        email: (editEmail || '').trim() || userEmail,
         phone: (editPhone || '').trim() || userPhone,
-        role: userRole || 'Citizen',
         avatar: editAvatar || null,
       };
-      if (AsyncStorage) {
-        try {
+      // Try to persist to backend
+      try {
+        if (API_URL) {
+          await axios.put(`${API_URL}/users/me`, updated);
+        }
+      } catch (apiErr) {
+        console.warn('Profile API update failed, saving locally:', apiErr?.message);
+        // Fallback to local storage
+        if (AsyncStorage) {
           await AsyncStorage.setItem('currentUser', JSON.stringify({
-            id: 'user_profile',
-            ...updated,
+            id: authUser?.id || 'user_profile',
+            name: updated.name,
+            email: (editEmail || '').trim() || userEmail,
+            phone: updated.phone,
+            role: userRole || 'Citizen',
+            avatar: updated.avatar,
           }));
-        } catch (_) {}
+        }
       }
       setUserName(updated.name);
-      setUserEmail(updated.email);
       setUserPhone(updated.phone);
       setProfileModalVisible(false);
       Alert.alert('Profile', 'Profile updated successfully.');
@@ -577,6 +599,30 @@ export default function CivicConnectApp({ onLogout, currentUser }) {
 
   const loadReports = () => {
     return (async () => {
+      // Try to load from backend API first
+      try {
+        const data = await getReports();
+        if (data && data.reports && data.reports.length > 0) {
+          const normalized = data.reports.map(r => ({
+            ...r,
+            id: r.id || r._id,
+            latitude: normalizeCoord(r.latitude),
+            longitude: normalizeCoord(r.longitude),
+            locationText: r.locationText || r.location || 'Unknown',
+            time: r.createdAt ? new Date(r.createdAt).toLocaleDateString() : 'Recently',
+            completionPhoto: r.completionPhoto || null,
+            workDescription: r.workDescription || null,
+            completedBy: r.completedBy || null,
+            completionDate: r.completionDate || null,
+          }));
+          setReports(normalized);
+          try { saveReportsToStorage(normalized); } catch (_) {}
+          return;
+        }
+      } catch (apiErr) {
+        console.warn('Failed to load reports from API, falling back to local:', apiErr?.message);
+      }
+      // Fallback: AsyncStorage cached reports
       if (AsyncStorage) {
         try {
           const raw = await AsyncStorage.getItem('@civic_reports');
@@ -673,7 +719,26 @@ export default function CivicConnectApp({ onLogout, currentUser }) {
     }
   };
 
-  const loadNotifications = () => {
+  const loadNotifications = async () => {
+    try {
+      const data = await getNotifications();
+      if (data && data.notifications && data.notifications.length > 0) {
+        const mapped = data.notifications.map(n => ({
+          id: n._id || n.id,
+          message: n.message,
+          title: n.title,
+          time: n.createdAt ? new Date(n.createdAt).toLocaleTimeString() : 'Recently',
+          read: n.read || false,
+          type: n.type,
+          reportId: n.reportId,
+        }));
+        setNotifications(mapped);
+        return;
+      }
+    } catch (apiErr) {
+      console.warn('Failed to load notifications from API:', apiErr?.message);
+    }
+    // Fallback sample notifications
     const sampleNotifications = [
       {
         id: 1,
@@ -893,8 +958,6 @@ export default function CivicConnectApp({ onLogout, currentUser }) {
   }, []);
 
   const submitReport = async () => {
-    const reportId = `CIVIC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-   
     let lat = normalizeCoord(formData.latitude);
     let lng = normalizeCoord(formData.longitude);
 
@@ -906,6 +969,48 @@ export default function CivicConnectApp({ onLogout, currentUser }) {
       }
     }
 
+    // Try submitting via backend API first
+    try {
+      const reportPayload = {
+        title: formData.title,
+        description: formData.description,
+        category: selectedCategory,
+        location: formData.location || 'Unknown',
+        latitude: lat || 0,
+        longitude: lng || 0,
+        image: formData.image || capturedImage || null,
+      };
+      const data = await createReport(reportPayload);
+      if (data && data.report) {
+        const r = data.report;
+        const newReport = {
+          ...r,
+          id: r.id || r._id,
+          locationText: r.locationText || r.location || 'Unknown',
+          time: 'Just now',
+          latitude: normalizeCoord(r.latitude),
+          longitude: normalizeCoord(r.longitude),
+          completionPhoto: null,
+          workDescription: null,
+          completedBy: null,
+          completionDate: null,
+        };
+        setReports(prev => {
+          const updated = [newReport, ...prev];
+          saveReportsToStorage(updated);
+          return updated;
+        });
+        addNotification(`Report ${r.id} submitted successfully. We will keep you updated.`);
+        setShowSuccessModal(true);
+        resetForm();
+        return;
+      }
+    } catch (apiErr) {
+      console.warn('Failed to submit report via API, saving locally:', apiErr?.message);
+    }
+
+    // Fallback: save report locally to AsyncStorage
+    const reportId = `CIVIC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const newReport = {
       id: reportId,
       title: formData.title,
@@ -925,15 +1030,12 @@ export default function CivicConnectApp({ onLogout, currentUser }) {
       completedBy: null,
       completionDate: null,
     };
-   
     setReports(prev => {
       const updated = [newReport, ...prev];
       saveReportsToStorage(updated);
       return updated;
     });
-
-    addNotification(`Report ${reportId} submitted to the department. We will keep you updated.`);
-   
+    addNotification(`Report ${reportId} submitted locally. It will sync when network is available.`);
     setShowSuccessModal(true);
     resetForm();
   };

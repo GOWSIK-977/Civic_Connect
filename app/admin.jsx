@@ -22,6 +22,14 @@ import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  getDepartmentReports,
+  getReports,
+  updateReportStatus as apiUpdateReportStatus,
+  getMessages,
+  sendMessage as apiSendMessage,
+} from '../services/api';
 
 const { width } = Dimensions.get('window');
 
@@ -32,20 +40,6 @@ try {
 } catch (e) {
   console.warn('AsyncStorage not available:', e?.message);
 }
-
-// ─────────────────────────────────────────────
-// Department Credentials (for reference)
-// ─────────────────────────────────────────────
-const DEPARTMENT_CREDENTIALS = {
-  'Public Works Department': { email: 'pwd.admin@civicconnect.gov.in', password: 'PWD@1234' },
-  'Water Supply Department': { email: 'water.admin@civicconnect.gov.in', password: 'WATER@1234' },
-  'Electricity Board': { email: 'electric.admin@civicconnect.gov.in', password: 'POWER@1234' },
-  'Sanitation Department': { email: 'sanitation.admin@civicconnect.gov.in', password: 'CLEAN@1234' },
-  'Traffic Management': { email: 'traffic.admin@civicconnect.gov.in', password: 'TRAFFIC@1234' },
-  'Parks & Recreation': { email: 'parks.admin@civicconnect.gov.in', password: 'PARKS@1234' },
-  'Municipal Office': { email: 'municipal.admin@civicconnect.gov.in', password: 'MUNI@1234' },
-  'Super Admin': { email: 'superadmin@civicconnect.gov.in', password: 'Super@1234' }
-};
 
 // ─────────────────────────────────────────────
 // Department → issue category mapping
@@ -296,6 +290,7 @@ const getDeadlineStatus = (deadline) => {
 // ─────────────────────────────────────────────
 const AdminDashboard = () => {
   const router = useRouter();
+  const { admin: authAdmin, logout } = useAuth();
 
   // State
   const [activePage, setActivePage] = useState('dashboard');
@@ -366,36 +361,50 @@ const AdminDashboard = () => {
   useEffect(() => {
     (async () => {
       try {
-        if (AsyncStorage) {
-          const loggedIn = await AsyncStorage.getItem('adminLoggedIn');
-          if (loggedIn !== 'true') {
-            router.replace('/AdminLogin');
-            return;
-          }
-          const dept = (await AsyncStorage.getItem('adminDepartment')) || 'Super Admin';
-          const email = (await AsyncStorage.getItem('adminEmail')) || '';
-          const role = (await AsyncStorage.getItem('adminRole')) || 'superadmin';
-          const name = (await AsyncStorage.getItem('adminName')) || 'Admin User';
-          const phone = (await AsyncStorage.getItem('adminPhone')) || '';
-
+        // 1. Prefer auth context admin (set by adminLogin)
+        if (authAdmin) {
+          const dept = authAdmin.department || 'Super Admin';
+          const role = authAdmin.role || 'superadmin';
           setAdminDepartment(dept);
-          setAdminEmail(email);
+          setAdminEmail(authAdmin.email || '');
           setAdminRole(role);
-          setAdminName(name);
-          setAdminPhone(phone);
-          if (role !== 'superadmin') {
-            setMessageToDepartment('Super Admin');
-          }
-
+          setAdminName(authAdmin.name || 'Admin User');
+          setAdminPhone(authAdmin.phone || '');
+          if (role !== 'superadmin') setMessageToDepartment('Super Admin');
           await loadReports(dept, role);
           await loadMessages(dept, role);
-        } else {
-          setAdminDepartment('Super Admin');
-          setAdminRole('superadmin');
-          setAdminName('Admin User');
-          setAllReports(SAMPLE_REPORTS);
-          setMessages(SAMPLE_MESSAGES);
+          return;
         }
+
+        // 2. Fallback: check AsyncStorage for previously stored admin token
+        if (AsyncStorage) {
+          const token = await AsyncStorage.getItem('adminToken');
+          const storedAdmin = await AsyncStorage.getItem('admin');
+          if (token && storedAdmin) {
+            const a = JSON.parse(storedAdmin);
+            const dept = a.department || 'Super Admin';
+            const role = a.role || 'superadmin';
+            setAdminDepartment(dept);
+            setAdminEmail(a.email || '');
+            setAdminRole(role);
+            setAdminName(a.name || 'Admin User');
+            setAdminPhone(a.phone || '');
+            if (role !== 'superadmin') setMessageToDepartment('Super Admin');
+            await loadReports(dept, role);
+            await loadMessages(dept, role);
+            return;
+          }
+          // No session found → redirect to login
+          router.replace('/AdminLogin');
+          return;
+        }
+
+        // 3. No AsyncStorage either – load sample data for dev/preview
+        setAdminDepartment('Super Admin');
+        setAdminRole('superadmin');
+        setAdminName('Admin User');
+        setAllReports(SAMPLE_REPORTS);
+        setMessages(SAMPLE_MESSAGES);
       } catch (e) {
         console.warn('Admin init error', e);
         setAllReports(SAMPLE_REPORTS);
@@ -404,22 +413,31 @@ const AdminDashboard = () => {
         setIsLoading(false);
       }
     })();
-  }, []);
+  }, [authAdmin]);
 
   // ── Load reports ──────────────────────────────
   const loadReports = async (dept, role) => {
     try {
-      let reports = [];
+      // Try backend API first
+      let apiData = null;
+      try {
+        if (role === 'superadmin' || dept === 'Super Admin') {
+          apiData = await getReports();
+        } else {
+          apiData = await getDepartmentReports({ department: dept });
+        }
+      } catch (apiErr) {
+        console.warn('Admin API loadReports failed, using local cache:', apiErr?.message);
+      }
 
-      const raw = await AsyncStorage.getItem('@civic_reports');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        reports = parsed.map((r) => ({
+      if (apiData && apiData.reports && apiData.reports.length > 0) {
+        const normalized = apiData.reports.map((r) => ({
           ...r,
+          id: r.id || r._id,
           locationText: r.locationText || r.location || 'Unknown',
-          department: inferDepartment(r),
+          department: r.department || inferDepartment(r),
           priority: r.priority || 'medium',
-          time: r.time || 'Recently',
+          time: r.createdAt ? new Date(r.createdAt).toLocaleDateString() : 'Recently',
           deadline: r.deadline || null,
           assignedAt: r.assignedAt || null,
           completionPhoto: r.completionPhoto || null,
@@ -427,34 +445,36 @@ const AdminDashboard = () => {
           completedBy: r.completedBy || null,
           completionDate: r.completionDate || null,
         }));
+        setAllReports(normalized);
+        // Cache locally for offline fallback
+        try {
+          if (AsyncStorage) await AsyncStorage.setItem('@civic_reports', JSON.stringify(normalized));
+        } catch (_) {}
+        return;
       }
 
-      if (reports.length === 0) {
-        reports = SAMPLE_REPORTS;
+      // Fallback: local AsyncStorage cache
+      let reports = [];
+      if (AsyncStorage) {
+        const raw = await AsyncStorage.getItem('@civic_reports');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          reports = parsed.map((r) => ({
+            ...r,
+            locationText: r.locationText || r.location || 'Unknown',
+            department: inferDepartment(r),
+            priority: r.priority || 'medium',
+            time: r.time || 'Recently',
+            deadline: r.deadline || null,
+            assignedAt: r.assignedAt || null,
+            completionPhoto: r.completionPhoto || null,
+            workDescription: r.workDescription || null,
+            completedBy: r.completedBy || null,
+            completionDate: r.completionDate || null,
+          }));
+        }
       }
-
-      const adminRaw = await AsyncStorage.getItem('allReports');
-      if (adminRaw) {
-        const adminReports = JSON.parse(adminRaw);
-        const ids = new Set(reports.map((r) => r.id));
-        adminReports.forEach((r) => {
-          if (!ids.has(r.id)) {
-            reports.push({
-              ...r,
-              locationText: r.locationText || r.location || 'Unknown',
-              department: inferDepartment(r),
-              deadline: r.deadline || null,
-              assignedAt: r.assignedAt || null,
-              completionPhoto: r.completionPhoto || null,
-              workDescription: r.workDescription || null,
-              completedBy: r.completedBy || null,
-              completionDate: r.completionDate || null,
-            });
-          }
-        });
-      }
-
-      setAllReports(reports);
+      setAllReports(reports.length > 0 ? reports : SAMPLE_REPORTS);
     } catch (e) {
       console.warn('loadReports error', e);
       setAllReports(SAMPLE_REPORTS);
@@ -464,33 +484,43 @@ const AdminDashboard = () => {
   // ── Load messages ──────────────────────────────
   const loadMessages = async (dept, role) => {
     try {
+      // Try backend API first
+      let apiMsgs = null;
+      try {
+        const msgData = await getMessages();
+        if (msgData && msgData.messages && msgData.messages.length > 0) {
+          apiMsgs = msgData.messages;
+        }
+      } catch (apiErr) {
+        console.warn('Admin API loadMessages failed, using local cache:', apiErr?.message);
+      }
+
+      if (apiMsgs) {
+        const mapped = apiMsgs.map((m) => ({
+          ...m,
+          id: m._id || m.id,
+          timestamp: m.createdAt || m.timestamp || new Date().toISOString(),
+          read: m.read || false,
+        }));
+        mapped.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+        setMessages(mapped);
+        return;
+      }
+
+      // Fallback: AsyncStorage cached messages
       let allMessages = [];
-
-      // Load department notifications
-      const deptNotifs = await AsyncStorage.getItem('departmentNotifications');
-      if (deptNotifs) {
-        allMessages = JSON.parse(deptNotifs);
+      if (AsyncStorage) {
+        const deptNotifs = await AsyncStorage.getItem('departmentNotifications');
+        if (deptNotifs) allMessages = JSON.parse(deptNotifs);
+        const adminNotifs = await AsyncStorage.getItem('adminNotifications');
+        if (adminNotifs) {
+          const parsed = JSON.parse(adminNotifs);
+          const ids = new Set(allMessages.map((m) => m.id));
+          parsed.forEach((m) => { if (!ids.has(m.id)) allMessages.push(m); });
+        }
       }
-
-      // Load admin notifications
-      const adminNotifs = await AsyncStorage.getItem('adminNotifications');
-      if (adminNotifs) {
-        const parsed = JSON.parse(adminNotifs);
-        const ids = new Set(allMessages.map((m) => m.id));
-        parsed.forEach((m) => {
-          if (!ids.has(m.id)) {
-            allMessages.push(m);
-          }
-        });
-      }
-
-      if (allMessages.length === 0) {
-        allMessages = SAMPLE_MESSAGES;
-      }
-
-      // Sort by timestamp (newest first)
+      if (allMessages.length === 0) allMessages = SAMPLE_MESSAGES;
       allMessages.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-
       setMessages(allMessages);
     } catch (e) {
       console.warn('loadMessages error', e);
@@ -531,25 +561,20 @@ const AdminDashboard = () => {
 
   // ── Update report status ──────────────────────
   const updateReportStatus = async (reportId, newStatus, completionData = null) => {
+    // Optimistically update local state
     const updated = allReports.map((r) => {
       if (r.id === reportId) {
-        const updates = {
-          ...r,
-          status: newStatus,
-        };
-
+        const updates = { ...r, status: newStatus };
         if (newStatus === 'In Progress' && !r.assignedAt) {
           updates.assignedAt = new Date().toISOString();
           updates.deadline = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
         }
-
         if (newStatus === 'Resolved' && completionData) {
           updates.completionPhoto = completionData.photo || r.completionPhoto;
           updates.workDescription = completionData.description || r.workDescription;
           updates.completedBy = adminDepartment;
           updates.completionDate = new Date().toISOString();
         }
-
         return updates;
       }
       return r;
@@ -557,6 +582,19 @@ const AdminDashboard = () => {
 
     setAllReports(updated);
     await saveReports(updated);
+
+    // Sync to backend
+    try {
+      await apiUpdateReportStatus(reportId, {
+        status: newStatus,
+        ...(completionData && {
+          completionPhoto: completionData.photo,
+          workDescription: completionData.description,
+        }),
+      });
+    } catch (apiErr) {
+      console.warn('Failed to sync status update to backend:', apiErr?.message);
+    }
 
     // Send notification to super admin for completion
     if (newStatus === 'Resolved' && adminRole !== 'superadmin') {

@@ -11,8 +11,13 @@
   "dependencies": {
     "@expo-google-fonts/poppins": "^0.4.1",
     "@expo/vector-icons": "^15.0.2",
+    "@react-google-maps/api": "^2.20.8",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-voice/voice": "^3.2.4",
+    "@teovilla/react-native-web-maps": "^0.9.5",
+    "axios": "^1.18.0",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
     "expo": "~54.0.9",
     "expo-camera": "~17.0.8",
     "expo-checkbox": "~5.0.7",
@@ -26,8 +31,12 @@
     "expo-router": "~6.0.7",
     "expo-speech-recognition": "^56.0.1",
     "expo-status-bar": "~3.0.8",
+    "express": "^5.2.1",
+    "leaflet": "^1.9.4",
+    "mongoose": "^9.7.1",
     "react": "19.1.0",
     "react-dom": "19.1.0",
+    "react-leaflet": "^5.0.0",
     "react-native": "0.81.4",
     "react-native-animatable": "^1.4.0",
     "react-native-maps": "1.20.1",
@@ -35,7 +44,8 @@
     "react-native-screens": "~4.16.0",
     "react-native-voice": "^0.3.0",
     "react-native-web": "^0.21.0",
-    "react-native-webview": "13.15.0"
+    "react-native-webview": "13.15.0",
+    "socket.io": "^4.8.3"
   },
   "private": true
 }

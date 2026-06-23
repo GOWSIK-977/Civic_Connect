@@ -16,6 +16,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useAuth } from '../contexts/AuthContext';
 
 // Try to load AsyncStorage
 let AsyncStorage = null;
@@ -24,20 +25,6 @@ try {
 } catch (e) {
   console.warn('AsyncStorage not available:', e?.message);
 }
-
-// ──────────────────────────────────────────────
-// Credentials
-// ──────────────────────────────────────────────
-const ADMIN_USERS = [
-  { department: 'Public Works Department',  email: 'pwd.admin@civicconnect.gov.in',        password: 'PWD@1234' },
-  { department: 'Water Supply Department',  email: 'water.admin@civicconnect.gov.in',      password: 'WATER@1234' },
-  { department: 'Electricity Board',        email: 'electric.admin@civicconnect.gov.in',   password: 'POWER@1234' },
-  { department: 'Sanitation Department',    email: 'sanitation.admin@civicconnect.gov.in', password: 'CLEAN@1234' },
-  { department: 'Traffic Management',       email: 'traffic.admin@civicconnect.gov.in',    password: 'TRAFFIC@1234' },
-  { department: 'Parks & Recreation',       email: 'parks.admin@civicconnect.gov.in',      password: 'PARKS@1234' },
-  { department: 'Municipal Office',         email: 'municipal.admin@civicconnect.gov.in',  password: 'MUNI@1234' },
-];
-const SUPER_ADMIN = { email: 'superadmin@civicconnect.gov.in', password: 'Super@1234' };
 
 const DEPARTMENTS = [
   'Public Works Department',
@@ -52,6 +39,7 @@ const DEPARTMENTS = [
 
 const AdminLogin = () => {
   const router = useRouter();
+  const { adminLogin } = useAuth();
 
   const [email, setEmail]           = useState('');
   const [password, setPassword]     = useState('');
@@ -60,13 +48,13 @@ const AdminLogin = () => {
   const [isLoading, setIsLoading]   = useState(false);
   const [showDeptPicker, setShowDeptPicker]     = useState(false);
 
-  // Check already-logged-in
+  // Check already-logged-in via AuthContext
   useEffect(() => {
     (async () => {
       try {
         if (AsyncStorage) {
-          const loggedIn = await AsyncStorage.getItem('adminLoggedIn');
-          if (loggedIn === 'true') {
+          const token = await AsyncStorage.getItem('adminToken');
+          if (token) {
             router.replace('/admin');
           }
         }
@@ -87,51 +75,38 @@ const AdminLogin = () => {
     }
 
     setIsLoading(true);
+    try {
+      const result = await adminLogin(email.trim(), password);
 
-    // Simulate network delay
-    await new Promise((res) => setTimeout(res, 800));
-
-    let authenticated = false;
-    let role = 'department-admin';
-
-    if (department === 'Super Admin') {
-      if (
-        email.trim().toLowerCase() === SUPER_ADMIN.email.toLowerCase() &&
-        password === SUPER_ADMIN.password
-      ) {
-        authenticated = true;
-        role = 'superadmin';
-      }
-    } else {
-      const match = ADMIN_USERS.find(
-        (u) =>
-          u.department === department &&
-          u.email.toLowerCase() === email.trim().toLowerCase() &&
-          u.password === password
-      );
-      if (match) authenticated = true;
-    }
-
-    if (authenticated) {
-      try {
-        if (AsyncStorage) {
-          await AsyncStorage.setItem('adminLoggedIn', 'true');
-          await AsyncStorage.setItem('adminEmail', email.trim());
-          await AsyncStorage.setItem('adminDepartment', department);
-          await AsyncStorage.setItem('adminRole', role);
-          await AsyncStorage.setItem('adminLoginTime', new Date().toISOString());
+      if (result.success) {
+        const admin = result.admin;
+        // Validate that the selected department matches the admin's actual department
+        if (
+          department !== admin.department &&
+          admin.role !== 'superadmin' &&
+          department !== 'Super Admin'
+        ) {
+          Alert.alert(
+            'Department Mismatch',
+            `This account belongs to the "${admin.department}" department, not "${department}". Please select the correct department.`
+          );
+          setIsLoading(false);
+          return;
         }
-      } catch (_) {}
+
+        Alert.alert('Success', 'Authentication successful! Redirecting...', [
+          { text: 'OK', onPress: () => router.replace('/admin') },
+        ]);
+      } else {
+        Alert.alert(
+          'Login Failed',
+          result.message || 'Invalid credentials. Please check your email and password.'
+        );
+      }
+    } catch (e) {
+      Alert.alert('Error', 'Login failed. Please check your network connection.');
+    } finally {
       setIsLoading(false);
-      Alert.alert('Success', 'Authentication successful! Redirecting...', [
-        { text: 'OK', onPress: () => router.replace('/admin') },
-      ]);
-    } else {
-      setIsLoading(false);
-      Alert.alert(
-        'Login Failed',
-        'Invalid credentials for the selected department. Please check email, password, and department selection.'
-      );
     }
   };
 
