@@ -3,11 +3,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // =============================================
 // ⚠️ USE YOUR LAPTOP'S IP ADDRESS
-// Your IP from ipconfig: 10.84.174.1
+// Laptop Hotspot IP: 192.168.137.1 (gateway of hotspot)
+// Phone IP (Redmi-13C): 192.168.137.95 (DO NOT use this)
 // =============================================
 
-// For Expo Go on physical device - Use laptop's IP
-const API_URL = 'http://10.84.174.1:5000/api';
+// For Expo Go on physical device via Mobile Hotspot - Use laptop's hotspot gateway IP
+const API_URL = 'http://192.168.137.1:5000/api';
 
 // For Web browser testing
 // const API_URL = 'http://localhost:5000/api';
@@ -37,12 +38,12 @@ api.interceptors.request.use(
     try {
       // Check for token
       let token = await AsyncStorage.getItem('token');
-      
+
       // If no token, check for admin token
       if (!token) {
         token = await AsyncStorage.getItem('adminToken');
       }
-      
+
       // If token exists, add to headers
       if (token) {
         config.headers.Authorization = `Bearer ${token}`;
@@ -50,7 +51,7 @@ api.interceptors.request.use(
       } else {
         console.log('ℹ️ No token found for request:', config.url);
       }
-      
+
       return config;
     } catch (error) {
       console.error('❌ Request interceptor error:', error);
@@ -71,15 +72,15 @@ api.interceptors.response.use(
   },
   async (error) => {
     console.error('❌ Response error:', error);
-    
+
     // Handle specific error statuses
     if (error.response) {
       // Server responded with error
       const status = error.response.status;
       const message = error.response.data?.message || error.message;
-      
+
       console.log('Server error:', status, message);
-      
+
       // Handle 401 Unauthorized - Token expired
       if (status === 401) {
         console.log('⚠️ Token expired or invalid');
@@ -89,27 +90,27 @@ api.interceptors.response.use(
           await AsyncStorage.removeItem('user');
           await AsyncStorage.removeItem('adminToken');
           await AsyncStorage.removeItem('admin');
-          
+
           // Clear headers
           delete api.defaults.headers.common['Authorization'];
-          
+
           // Navigate to login (will be handled in component)
           console.log('🗑️ Cleared stored tokens');
         } catch (clearError) {
           console.error('❌ Error clearing tokens:', clearError);
         }
       }
-      
+
       // Handle 403 Forbidden
       if (status === 403) {
         console.log('🚫 Forbidden - Insufficient permissions');
       }
-      
+
       // Handle 404 Not Found
       if (status === 404) {
         console.log('🔍 Endpoint not found:', error.config.url);
       }
-      
+
       // Handle 500 Server Error
       if (status >= 500) {
         console.log('💥 Server error:', message);
@@ -122,7 +123,7 @@ api.interceptors.response.use(
       // Error in setting up request
       console.log('❌ Request setup error:', error.message);
     }
-    
+
     return Promise.reject(error);
   }
 );

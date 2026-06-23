@@ -1,3 +1,5 @@
+const Report = require('../models/Report');
+
 // Department mapping for categories
 const CATEGORY_DEPARTMENT_MAP = {
   'Roads & Infrastructure': 'Public Works Department',
